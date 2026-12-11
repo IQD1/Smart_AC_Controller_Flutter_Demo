@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 连接 MQTT broker 需要联网权限；debug 包默认带，release 包必须显式声明 -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="air_conditional_controller_demo"
         android:name="${applicationName}"

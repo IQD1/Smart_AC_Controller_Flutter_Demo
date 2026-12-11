@@ -4,17 +4,18 @@
 // ignore_for_file: avoid_print
 //
 // 设计说明：
-// 1. 设备通信被抽到 services/device_service.dart，UI 只依赖 DeviceService 接口；
-// 2. 当前注入的是 MockDeviceService：用 Timer.periodic + Random 模拟上报，
-//    用 print 模拟指令下发；
-// 3. 接真实硬件时新建一个实现 DeviceService 的类替换掉 Mock 即可，UI 层不用改；
-// 4. 状态全部放在 StatefulWidget 的 State 里，通过 setState 触发重绘。
+// 1. 设备通信被抽到 services/ 下，UI 只依赖 DeviceService 接口；
+// 2. 两套实现：MockDeviceService（Timer 造数据，默认）和 MqttDeviceService（真网络）；
+// 3. 用 --dart-define=USE_MQTT=true 切到 MQTT，UI 层一行都不用改；
+// 4. 在线状态由服务层的连接态与心跳决定，UI 只是展示；
+// 5. 状态全部放在 StatefulWidget 的 State 里，通过 setState 触发重绘。
 
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 
 import 'services/device_service.dart';
+import 'services/mqtt_device_service.dart';
 
 void main() {
   runApp(const SmartAcApp());
@@ -67,11 +68,18 @@ class _AcControlPageState extends State<AcControlPage> {
   /// 设备名称（固定值，真实项目里一般由设备列表传入）
   final String deviceName = '客厅智能空调';
 
-  /// 设备通信服务：现在注入模拟实现，换成真实实现时只改这一行
-  final DeviceService _device = MockDeviceService();
+  /// 是否走 MQTT：flutter run --dart-define=USE_MQTT=true
+  static const bool _useMqtt = bool.fromEnvironment('USE_MQTT');
+
+  /// 设备通信服务：整个 App 只有这一行决定用哪套实现
+  final DeviceService _device =
+      _useMqtt ? MqttDeviceService() : MockDeviceService();
 
   /// 订阅设备上报，需要在 dispose 里取消，避免页面销毁后仍收到数据
   StreamSubscription<DeviceReport>? _reportSubscription;
+
+  /// 订阅设备在线状态
+  StreamSubscription<bool>? _onlineSubscription;
 
   /// 主色，统一放在这里方便调整
   static const Color _primaryColor = Color(0xFF2F6BFF);
@@ -88,15 +96,25 @@ class _AcControlPageState extends State<AcControlPage> {
   void dispose() {
     // 页面销毁时一定要退订数据流并释放服务，避免内存泄漏和「setState called after dispose」
     _reportSubscription?.cancel();
+    _onlineSubscription?.cancel();
     _device.dispose();
     super.dispose();
   }
 
-  // ==================== 三、模拟逻辑（硬件侧） ====================
+  // ==================== 三、设备侧 ====================
 
-  /// 订阅「设备 -> App」的上报流
+  /// 连接设备，并订阅上报流与在线状态流
   void _startReportTimer() {
     _device.connect();
+
+    // 在线状态由服务层判定（连接建立 / 断开 / 心跳超时），UI 只负责展示
+    _onlineSubscription = _device.onlineStates.listen((bool online) {
+      if (!mounted) return;
+      setState(() {
+        isOnline = online;
+      });
+    });
+
     _reportSubscription = _device.reports.listen((DeviceReport report) {
       // 离线状态下设备无法上报数据，直接忽略
       if (!isOnline) return;
@@ -104,17 +122,14 @@ class _AcControlPageState extends State<AcControlPage> {
       setState(() {
         currentTemp = report.currentTemp;
       });
-
-      // 真实项目里这里是「收到硬件上报」，Demo 里用日志占位
-      print('[Log] 收到上报：CURRENT_TEMP = $currentTemp');
     });
   }
 
-  // ==================== 四、模拟逻辑（App 侧下发指令） ====================
+  // ==================== 四、指令下发 ====================
 
   /// 统一下发指令的出口：以后接真实硬件，只改 DeviceService 的实现即可
-  void _sendCommand(String command) {
-    _device.sendCommand(command);
+  void _sendCommand(String cmd, Object value) {
+    _device.sendCommand(cmd, value);
   }
 
   /// 点击电源按钮：切换开关并下发 SET_POWER 指令
@@ -123,7 +138,7 @@ class _AcControlPageState extends State<AcControlPage> {
     setState(() {
       isPowerOn = !isPowerOn;
     });
-    _sendCommand('SET_POWER = $isPowerOn');
+    _sendCommand('SET_POWER', isPowerOn);
   }
 
   /// 拖动 Slider 过程中：只更新本地 UI，不刷日志
@@ -136,14 +151,7 @@ class _AcControlPageState extends State<AcControlPage> {
   /// 松开 Slider 时：真正下发一次 SET_TEMP 指令
   /// （如果放在 onChanged 里，拖动一次会打印几十条日志，没有任何意义）
   void _onTargetTempChanged() {
-    _sendCommand('SET_TEMP = $targetTemp');
-  }
-
-  /// 仅用于演示「离线异常态」：长按顶部状态标签可在 在线/离线 之间切换
-  void _toggleSimulateOffline() {
-    setState(() {
-      isOnline = !isOnline;
-    });
+    _sendCommand('SET_TEMP', targetTemp);
   }
 
   // ==================== 五、UI 构建 ====================
@@ -207,34 +215,30 @@ class _AcControlPageState extends State<AcControlPage> {
                   ),
                 ),
                 const SizedBox(height: 4),
-                GestureDetector(
-                  // 长按切换模拟离线，仅 Demo 用（真实设备由心跳决定在不在线）
-                  onLongPress: _toggleSimulateOffline,
-                  child: Row(
-                    children: [
-                      // 在线为绿点，离线为灰点
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: isOnline
-                              ? const Color(0xFF34C759)
-                              : const Color(0xFFB0B5BF),
-                        ),
+                Row(
+                  children: [
+                    // 在线为绿点，离线为灰点
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: isOnline
+                            ? const Color(0xFF34C759)
+                            : const Color(0xFFB0B5BF),
                       ),
-                      const SizedBox(width: 6),
-                      Text(
-                        isOnline ? '设备在线' : '设备已离线',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: isOnline
-                              ? const Color(0xFF34C759)
-                              : const Color(0xFF9AA0AB),
-                        ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      isOnline ? '设备在线' : '设备已离线',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: isOnline
+                            ? const Color(0xFF34C759)
+                            : const Color(0xFF9AA0AB),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ],
             ),

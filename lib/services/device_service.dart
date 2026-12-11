@@ -1,11 +1,12 @@
 // 设备通信层：接口隔离
 //
 // UI 只依赖 DeviceService 这个抽象，不关心数据来自模拟器、蓝牙还是 MQTT。
-// 现在挂的是 MockDeviceService（Timer + Random 造数据），
-// 后续接入真实硬件时，新建一个 RealBleDeviceService 实现同一个接口即可，
-// UI 层一行都不用改。
+// 现在有两套实现：
+//   MockDeviceService  用 Timer + Random 造数据，断网也能演示
+//   MqttDeviceService  连真实 MQTT broker，走网络收发
+// 切换方式：flutter run --dart-define=USE_MQTT=true
 //
-// Demo 用 print 模拟指令下发，故关闭 avoid_print 提示
+// Demo 会在控制台打印收发日志，故关闭 avoid_print 提示
 // ignore_for_file: avoid_print
 
 import 'dart:async';
@@ -19,7 +20,7 @@ class DeviceReport {
   final double currentTemp;
 }
 
-/// 设备通信抽象：上报流 + 指令下发
+/// 设备通信抽象：上报流 + 指令下发 + 在线状态
 abstract class DeviceService {
   /// 建立连接并开始上报（蓝牙实现里是扫描、配对、订阅特征值）
   void connect();
@@ -27,10 +28,13 @@ abstract class DeviceService {
   /// 设备 -> App：硬件上报的数据流
   Stream<DeviceReport> get reports;
 
-  /// App -> 设备：下发一条指令（如 SET_TEMP = 24）
-  void sendCommand(String command);
+  /// 设备在线状态流：连接建立、心跳超时都由实现方判定
+  Stream<bool> get onlineStates;
 
-  /// 释放定时器、关闭数据流
+  /// App -> 设备：下发一条指令，payload 约定为 {cmd, value}
+  void sendCommand(String cmd, Object value);
+
+  /// 释放定时器、断开连接、关闭数据流
   void dispose();
 }
 
@@ -46,12 +50,19 @@ class MockDeviceService implements DeviceService {
   final Random _random = Random();
   final StreamController<DeviceReport> _controller =
       StreamController<DeviceReport>.broadcast();
+  final StreamController<bool> _onlineController =
+      StreamController<bool>.broadcast();
   Timer? _timer;
 
   /// 开始模拟上报（重复调用不会叠加定时器）
   @override
   void connect() {
-    _timer ??= Timer.periodic(interval, (_) {
+    if (_timer != null) return;
+
+    // 模拟设备一直在线，进入页面即视为连接成功
+    _onlineController.add(true);
+
+    _timer = Timer.periodic(interval, (_) {
       // 随机 ±0.1 模拟温度计漂移
       final double delta = _random.nextBool() ? 0.1 : -0.1;
 
@@ -68,9 +79,12 @@ class MockDeviceService implements DeviceService {
   Stream<DeviceReport> get reports => _controller.stream;
 
   @override
-  void sendCommand(String command) {
+  Stream<bool> get onlineStates => _onlineController.stream;
+
+  @override
+  void sendCommand(String cmd, Object value) {
     // 真实实现里这里是写 BLE 特征值或 publish MQTT 消息
-    print('[Log] 发送指令：$command');
+    print('[Log] 发送指令：$cmd = $value');
   }
 
   @override
@@ -78,5 +92,6 @@ class MockDeviceService implements DeviceService {
     _timer?.cancel();
     _timer = null;
     _controller.close();
+    _onlineController.close();
   }
 }
