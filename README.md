@@ -1,4 +1,4 @@
-<img width="1260" height="2720" alt="ab1a5f9dd0e9864a69d4d38095579092" src="https://github.com/user-attachments/assets/aa20318e-c5bb-480d-8af8-7ff3ecfb8d12" /># 智能空调控制端（Flutter Demo）
+# 智能空调控制端（Flutter Demo）
 
 基于 Flutter 开发的智能空调 / 温控器移动端控制 Demo，完整跑通「设备上报 → UI 渲染 → 用户操作 → 指令下发」的闭环。默认用定时器和随机数模拟硬件；加 `--dart-define=USE_MQTT=true` 则切到真实 MQTT 网络，由电脑上的虚拟设备脚本收发数据。项目从环境搭建到真机运行全部由 AI 辅助完成，开发过程中遇到的坑记录在技术难点一节。
 
